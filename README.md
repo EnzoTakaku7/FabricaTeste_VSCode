@@ -1,66 +1,73 @@
-# FabricaTeste — Data Discovery + Vanna/Gemini
+# FabricaTeste — Data Discovery (LGPD)
 
-Migração do notebook Google Colab para um projeto Python executável no VS Code.
+Ferramenta que **mapeia e classifica dados pessoais em bancos de dados** para que a
+empresa consiga atender pedidos de titulares (acesso/exclusão) sem busca manual.
 
-## O que foi mantido
+## Regras de negócio e onde estão implementadas
 
-- Criação do banco SQLite fictício `empresa_teste.db`.
-- Descoberta automática de tabelas, colunas e chaves estrangeiras.
-- Amostragem local e cálculo de características sem enviar valores individuais ao modelo.
-- Classificador local como fallback.
-- Relatório CSV sem valores pessoais de amostra.
+| Regra | Implementação |
+|---|---|
+| Identificar o esquema automaticamente | `connectors/sql.py` (SQLAlchemy: tabelas, visões, colunas, PK, FK) e `connectors/mongo.py` (campos inferidos por amostragem, inclusive aninhados) |
+| Classificar por **amostragem**, sem percorrer todas as linhas | `SELECT ... LIMIT n` por coluna (SQL) e `$sample` (MongoDB). Nenhum `COUNT(*)` nem varredura completa |
+| Tipo geral (COMUM, SENSÍVEL, FINANCEIRO, COMPORTAMENTAL) e específico (CPF, e-mail, endereço...) | `classifier.py` (regras por conteúdo agregado + nome) e `llm.py` (Gemini só para casos ambíguos) |
+| **Nunca reter ou re-armazenar o valor real** | `features.py` reduz a amostra a números e a descarta; relatório, prompts do Gemini e logs só têm metadados. Garantido por testes (`tests/test_pipeline_privacidade.py`) |
+| Relatório "a coluna X da tabela Y contém CPF" | `report.py`: CSV, JSON e Markdown, com índice "onde está cada tipo de dado" |
+| SQL e NoSQL | SQLite, PostgreSQL, MySQL, SQL Server (via SQLAlchemy + driver) e MongoDB |
 
-## O que foi atualizado
-
-- Removidos os caminhos `/content` do Colab; os arquivos ficam na pasta do projeto.
-- A classificação por LLM usa o SDK atual `google-genai` e Gemini.
-- A integração Vanna foi atualizada para a arquitetura Vanna 2.x (`Agent`, `GeminiLlmService`, `SqliteRunner` e `RunSqlTool`).
-- A memória vetorial do Vanna usa Chroma local em `chroma_memory/`.
-- A chave fica em `.env`, fora do código e ignorada pelo Git.
-
-## Requisitos
-
-- Python 3.10 ou superior (recomendado: Python 3.11 ou 3.12).
-- Uma chave da Gemini API criada no Google AI Studio: https://aistudio.google.com/apikey
-
-## Configuração no VS Code (Windows)
-
-Abra esta pasta no VS Code e, no terminal integrado, execute:
+## Instalação (Windows / VS Code)
 
 ```powershell
 py -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r requirements.txt
+copy .env.example .env
 ```
 
-Se o PowerShell bloquear a ativação do ambiente virtual, você pode executar os comandos com o Python do ambiente diretamente ou ajustar a política de execução do seu usuário.
+A chave do Gemini é **opcional**. Sem ela (ou com `--sem-llm`) tudo funciona com o classificador local.
 
-Copie `.env.example` para `.env` e substitua `sua_chave_gemini_aqui` pela chave obtida no Google AI Studio.
-
-## Executar o Data Discovery
+## Uso
 
 ```powershell
-python main.py
+python main.py                                  # demonstração (cria empresa_teste.db, banco fictício)
+python main.py --sqlite meu_banco.db
+python main.py --url "postgresql+psycopg://usuario:senha@host/banco"   # instale o driver: pip install psycopg
+python main.py --mongo-uri "mongodb://host:27017" --mongo-db minha_base
+python main.py --amostra 50 --sem-llm --saida relatorios
 ```
 
-Na primeira execução, o programa cria o banco fictício, classifica as colunas e salva `relatorio_data_discovery.csv`.
+Gera `relatorio_data_discovery.csv`, `.json` e `.md`. Em produção, use **credenciais somente leitura**.
 
-Sem chave Gemini válida, o programa continua com o classificador local. Com a chave configurada, envia ao Gemini somente nomes de tabela/coluna, tipo SQL e estatísticas agregadas; não envia os valores lidos na amostra.
+### O que é enviado ao Gemini
+Somente: nome da tabela/coluna, tipo SQL, estatísticas agregadas (ex.: "100% das amostras têm formato de e-mail")
+e a sugestão local. Só colunas com confiança local abaixo de 90% são enviadas, em **uma chamada por tabela**.
+O payload é validado antes do envio: qualquer característica não numérica é bloqueada.
 
-## Executar a interface Vanna
-
-Primeiro execute `python main.py` para criar o banco. Depois:
+## Interface de chat Vanna (opcional)
 
 ```powershell
-python vanna_app.py
+pip install -r requirements-vanna.txt
+python main.py          # gera o relatório
+python vanna_app.py     # http://127.0.0.1:8000
 ```
 
-O Vanna 2.x inicia uma interface/servidor local e informa no terminal o endereço para abrir no navegador.
+O chat responde perguntas como "onde há CPF?" consultando **apenas o relatório**.
+Ele não executa SQL nem lê registros. Se o usuário digitar CPF/e-mail/telefone no chat, o dado é mascarado antes de chegar ao modelo.
 
-## Observações de segurança
+> **Por que não usar o `RunSqlTool` do Vanna?** Ele envia linhas reais ao LLM, grava o resultado das consultas
+> em CSV no disco e executa qualquer SQL (inclusive `DROP`). Isso viola a regra de nunca reter valores reais.
+> O servidor do Vanna também sobe por padrão em `0.0.0.0` (exposto na rede); aqui fica em `127.0.0.1`.
 
-- Não compartilhe o arquivo `.env` nem publique sua chave.
-- O banco gerado é fictício e serve apenas para demonstração.
-- O Vanna recebe permissão para executar SQL no banco configurado. Use somente com este banco de teste e não exponha o servidor publicamente sem implementar autenticação, autorização e restrições de consultas.
-- O CSV contém nomes de tabelas/colunas e classificações, não os valores das linhas.
+## Testes
+
+```powershell
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+## Limitações conhecidas
+
+- A amostra são as primeiras *n* linhas não nulas de cada coluna (rápido, sem varrer a tabela). Dados raros que só aparecem depois dessas linhas podem passar despercebidos; aumente `--amostra` se necessário.
+- Em MongoDB o esquema é inferido por `$sample`; campos muito raros podem não aparecer.
+- Referências a titulares (`cliente_id`) em bancos sem FK declarada são inferidas pelo nome (marcadas como "inferida", confiança menor).
+- Modelos Gemini 3.x exigem "thought signatures" em tool calling, que o Vanna 2.0.2 não repassa. Use `gemini-2.5-flash` (padrão) na interface de chat.

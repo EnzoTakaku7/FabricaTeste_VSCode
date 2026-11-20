@@ -1,64 +1,75 @@
-"""Interface opcional do Vanna 2.x para consultar o SQLite local."""
+"""Interface de chat (Vanna 2.x + Gemini) para consultar o relatório de data discovery.
+
+Opcional. Primeiro gere o relatório:   python main.py
+Depois:                                 python vanna_app.py
+
+O chat consulta SOMENTE o relatório (metadados). Não executa SQL, não lê valores
+de registros e não grava memória em disco. O servidor escuta apenas em 127.0.0.1.
+"""
+
+from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
-from vanna.core.user import User, UserResolver
-from vanna.core.user.request_context import RequestContext
+
 from dotenv import load_dotenv
 
-class LocalUserResolver(UserResolver):
-    async def resolve_user(self, request_context: RequestContext) -> User:
-        return User(
-            id="usuario_local",
-            username="admin",
-            email="admin@localhost",
-            group_memberships=["admin"]
-        )
-
 BASE_DIR = Path(__file__).resolve().parent
-DB = BASE_DIR / "empresa_teste.db"
-load_dotenv(BASE_DIR / ".env")
+RELATORIO_JSON = BASE_DIR / "relatorio_data_discovery.json"
 
-api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
-if not api_key:
-    raise RuntimeError(
-        "Configure GOOGLE_API_KEY no arquivo .env antes de iniciar o Vanna."
+
+def criar_agent(llm=None, caminho_relatorio: Path = RELATORIO_JSON):
+    from vanna import Agent
+    from vanna.core.registry import ToolRegistry
+    from vanna.integrations.local.agent_memory import DemoAgentMemory
+
+    from vanna_relatorio import (
+        ConsultarRelatorioTool, LocalUserResolver, MascararDadosPessoais, PromptDataDiscovery,
     )
-if not DB.exists():
-    raise FileNotFoundError(
-        "Banco não encontrado. Execute primeiro: python main.py"
+
+    if llm is None:
+        from gemini_corrigido import GeminiCorrigido
+
+        api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
+        if not api_key or api_key.startswith("sua_chave"):
+            raise RuntimeError("Configure GOOGLE_API_KEY no arquivo .env antes de iniciar o Vanna.")
+        # temperature baixa: melhora a escolha de ferramentas e a consistência.
+        llm = GeminiCorrigido(model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+                              api_key=api_key, temperature=0.2)
+
+    registry = ToolRegistry()
+    registry.register_local_tool(ConsultarRelatorioTool(caminho_relatorio), access_groups=["admin"])
+
+    return Agent(
+        llm_service=llm,
+        tool_registry=registry,
+        user_resolver=LocalUserResolver(),
+        agent_memory=DemoAgentMemory(),  # só em RAM; nada é persistido
+        system_prompt_builder=PromptDataDiscovery(),
+        lifecycle_hooks=[MascararDadosPessoais()],
     )
 
-from vanna import Agent
-from vanna.core.registry import ToolRegistry
-from gemini_corrigido import GeminiCorrigido
-from vanna.integrations.sqlite import SqliteRunner
-from vanna.integrations.chromadb import ChromaAgentMemory
-from vanna.tools import RunSqlTool
-from vanna.servers.fastapi import VannaFastAPIServer
 
-llm = GeminiCorrigido(
-    model=os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
-    api_key=api_key
-)
+def main() -> int:
+    load_dotenv(BASE_DIR / ".env")
+    if not RELATORIO_JSON.exists():
+        print("Relatório não encontrado. Execute primeiro: python main.py")
+        return 1
+    try:
+        agent = criar_agent()
+    except RuntimeError as erro:
+        print(erro)
+        return 1
 
-sql_tool = RunSqlTool(sql_runner=SqliteRunner(database_path=str(DB)))
-registry = ToolRegistry()
-registry.register_local_tool(sql_tool, access_groups=["admin", "user", "users"])
+    from vanna.servers.fastapi import VannaFastAPIServer
 
-memory = ChromaAgentMemory(
-    collection_name="fabrica_teste_vanna",
-    persist_directory=str(BASE_DIR / "chroma_memory")
-)
+    host = os.getenv("VANNA_HOST", "127.0.0.1")  # o padrão do Vanna é 0.0.0.0 (exposto na rede)
+    porta = int(os.getenv("VANNA_PORT", "8000"))
+    print(f"Iniciando Vanna em http://{host}:{porta}")
+    VannaFastAPIServer(agent).run(host=host, port=porta)
+    return 0
 
-agent = Agent(
-    llm_service=llm,
-    tool_registry=registry,
-    user_resolver=LocalUserResolver(),
-    agent_memory=memory,
-)
 
 if __name__ == "__main__":
-    print("Iniciando Vanna. A interface ficará disponível no endereço informado pelo servidor.")
-    server = VannaFastAPIServer(agent)
-    server.run()
+    sys.exit(main())

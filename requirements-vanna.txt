@@ -1,0 +1,3 @@
+# Opcional: interface de chat Vanna (consulta apenas o relatório de metadados).
+-r requirements.txt
+vanna[fastapi,gemini]==2.0.2
