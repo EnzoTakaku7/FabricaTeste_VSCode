@@ -41,7 +41,8 @@ class ConsultaRelatorioArgs(BaseModel):
 
 class ConsultarRelatorioTool(Tool[ConsultaRelatorioArgs]):
     def __init__(self, caminho_json: Path) -> None:
-        self._caminho = Path(caminho_json)
+        self._caminho = Path(caminho_json) if not callable(caminho_json) else None
+        self._provider = caminho_json if callable(caminho_json) else None
 
     @property
     def name(self) -> str:
@@ -59,14 +60,19 @@ class ConsultarRelatorioTool(Tool[ConsultaRelatorioArgs]):
         return ConsultaRelatorioArgs
 
     async def execute(self, context: ToolContext, args: ConsultaRelatorioArgs) -> ToolResult:
-        if not self._caminho.exists():
+        if self._provider is not None:
+            dados = self._provider()
+            if dados is None:
+                return ToolResult(success=False, result_for_llm="Execute mapear_fonte_configurada primeiro.", error="Sem mapeamento.")
+        elif not self._caminho.exists():
             msg = "Relatório não encontrado. Peça ao usuário para executar: python main.py"
             return ToolResult(success=False, result_for_llm=msg, error=msg)
-        try:
-            dados = json.loads(self._caminho.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            msg = "O relatório está ilegível. Execute novamente: python main.py"
-            return ToolResult(success=False, result_for_llm=msg, error=msg)
+        if self._provider is None:
+            try:
+                dados = json.loads(self._caminho.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                msg = "O relatório está ilegível. Execute novamente: python main.py"
+                return ToolResult(success=False, result_for_llm=msg, error=msg)
 
         colunas: List[dict[str, Any]] = dados.get("colunas", [])
         if args.apenas_pessoais:
@@ -89,6 +95,8 @@ class ConsultarRelatorioTool(Tool[ConsultaRelatorioArgs]):
             ]
             extra = [f"... e mais {len(colunas) - LIMITE_LINHAS}"] if len(colunas) > LIMITE_LINHAS else []
             texto = "\n".join([cab, f"{len(colunas)} coluna(s):"] + linhas + extra)
+        if self._provider is not None:
+            return ToolResult(success=True, result_for_llm=texto)
         ui = UiComponent(
             rich_component=RichTextComponent(content=texto),
             simple_component=SimpleTextComponent(text=texto),
@@ -101,11 +109,11 @@ Sua função é responder onde estão os dados pessoais nos bancos da empresa, u
 consultar_relatorio_discovery. Responda em português do Brasil, de forma objetiva.
 
 Regras obrigatórias:
-- Use sempre a ferramenta para responder; não invente tabelas ou colunas.
+- Use mapear_fonte_configurada quando não houver relatório, consultar_relatorio_discovery para responder e apresentar_relatorio para exibir o inventário completo com PDF; não invente tabelas ou colunas.
 - Você só conhece METADADOS (nomes de tabelas/colunas, tipo de dado, categoria, confiança).
   Não tem acesso aos valores dos registros e não deve pedi-los.
 - Se o usuário pedir para ver, buscar ou conferir valores reais (ex.: "mostre os CPFs"),
-  explique que a ferramenta nunca lê nem guarda valores e indique em quais colunas o dado está.
+  explique que a ferramenta lê amostras somente durante a classificação local, não disponibiliza nem guarda valores e indique em quais colunas o dado está.
 - Se o usuário colar um dado pessoal real, não o repita na resposta.
 - Estilo de resposta: "a coluna X da tabela Y contém CPF".
 """
@@ -141,3 +149,42 @@ class LocalUserResolver(UserResolver):
     async def resolve_user(self, request_context: RequestContext) -> User:
         return User(id="usuario_local", username="admin", email="admin@localhost",
                     group_memberships=["admin"])
+
+
+class MapearArgs(BaseModel):
+    confirmar: bool = Field(default=True, description="Utilizar somente a fonte configurada no servidor.")
+
+class MapearFonteTool(Tool[MapearArgs]):
+    def __init__(self, service): self.service = service
+    @property
+    def name(self): return "mapear_fonte_configurada"
+    @property
+    def description(self): return "Cria o mapa da fonte configurada pelo administrador se não houver mapa, sem aceitar credenciais nem caminhos. Caso exista, retorna seu resumo."
+    def get_args_schema(self): return MapearArgs
+    async def execute(self, context, args):
+        import asyncio
+        try:
+            if not args.confirmar: return ToolResult(success=False, result_for_llm="Mapeamento não solicitado.", error="Não confirmado.")
+            r = await asyncio.to_thread(self.service.ensure)
+            msg = f"Mapeamento disponível: {len(r['colunas'])} achados. Consulte a ferramenta de relatório para detalhes."
+            return ToolResult(success=True, result_for_llm=msg)
+        except Exception:
+            return ToolResult(success=False, result_for_llm="Falha no mapeamento da fonte configurada.", error="Falha no mapeamento.")
+
+
+class ApresentarRelatorioTool(Tool[MapearArgs]):
+    def __init__(self, service): self.service=service
+    @property
+    def name(self): return "apresentar_relatorio"
+    @property
+    def description(self): return "Solicita o cartão do inventário completo no chat, com download PDF. Use quando pedirem relatório ou inventário."
+    def get_args_schema(self): return MapearArgs
+    async def execute(self, context, args):
+        if not args.confirmar: return ToolResult(success=False, result_for_llm="Relatório não solicitado.", error="Não confirmado.")
+        try:
+            import asyncio
+            r=await asyncio.to_thread(self.service.ensure)
+            self.service.report_requested=True
+            return ToolResult(success=True,result_for_llm=f"Inventário com {len(r['colunas'])} achados preparado para exibição e PDF.")
+        except Exception:
+            return ToolResult(success=False,result_for_llm="Não foi possível preparar o inventário.",error="Falha no inventário.")

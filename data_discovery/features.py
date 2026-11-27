@@ -15,11 +15,11 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-_MAX_CHARS = 512  # limita custo de regex em textos enormes
+_MAX_CHARS = 1024 * 1024  # limita custo de regex em textos enormes
 
 _RE_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _RE_CPF_FORMATADO = re.compile(r"\d{3}\.\d{3}\.\d{3}-\d{2}")
-_RE_CPF_QUALQUER = re.compile(r"\d{3}\.?\d{3}\.?\d{3}-?\d{2}")
+_RE_CPF_QUALQUER = re.compile(r"[0-9]{3}\.?[0-9]{3}\.?[0-9]{3}-?[0-9]{2}")
 _RE_CNPJ = re.compile(r"\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}")
 _RE_TELEFONE = re.compile(r"(?:\+?55\s?)?\(?\d{2}\)?\s?9?\d{4}-?\d{4}")
 _RE_CEP = re.compile(r"\d{5}-\d{3}")
@@ -125,6 +125,10 @@ def calcular_features(valores: Iterable[Any]) -> dict[str, float]:
 
     resultado = {
         "quantidade_amostrada": float(total),
+        "cpf_validos": float(sum(1 for t in textos if cpf_valido(t[:_MAX_CHARS]))),
+        "email_validos": float(sum(1 for t in textos if _RE_EMAIL.fullmatch(t[:_MAX_CHARS]))),
+        "cpf_embutido": float(sum(1 for t in textos if any(cpf_valido(m.group()) for m in re.finditer(r"(?<![0-9])[0-9]{3}\.?[0-9]{3}\.?[0-9]{3}-?[0-9]{2}(?![0-9])", t[:_MAX_CHARS])) and not cpf_valido(t))),
+        "email_embutido": float(sum(1 for t in textos if re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", t[:_MAX_CHARS]) and not _RE_EMAIL.fullmatch(t))),
         "taxa_email": taxa(lambda x: _RE_EMAIL.fullmatch(x) is not None),
         "taxa_cpf_formatado": taxa(lambda x: _RE_CPF_FORMATADO.fullmatch(x) is not None),
         "taxa_cpf_valido": taxa(cpf_valido),

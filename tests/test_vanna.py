@@ -197,3 +197,18 @@ def test_agente_nao_grava_arquivos_em_disco(relatorio, tmp_path, monkeypatch):
     antes = {p.name for p in tmp_path.rglob("*")}
     _post(criar_agent(llm=LlmRoteirizado(), caminho_relatorio=relatorio), "onde está o CPF?")
     assert {p.name for p in tmp_path.rglob("*")} == antes
+
+
+def test_api_propria_com_agente_vanna(tmp_path):
+    from web_app import create_app
+    from discovery_service import DiscoveryService
+    service=DiscoveryService()
+    p=tmp_path/'demo.json';p.write_text(json.dumps({'cpf':'529.982.247-25'}),encoding='utf-8')
+    service.scan('json',endereco=str(p))
+    llm=LlmRoteirizado()
+    with TestClient(create_app(service=service,llm=llm)) as client:
+        r=client.post('/api/chat',json={'message':'Onde há CPF?'})
+        assert r.status_code==200, r.text
+        assert 'documentos.documento.cpf' in r.json()['answer']
+        assert {'consultar_relatorio_discovery','mapear_fonte_configurada','apresentar_relatorio'}=={t.name for t in llm.requisicoes[0].tools}
+        assert '529.982.247-25' not in r.text

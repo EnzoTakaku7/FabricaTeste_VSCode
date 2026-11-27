@@ -19,7 +19,7 @@ BASE_DIR = Path(__file__).resolve().parent
 RELATORIO_JSON = BASE_DIR / "relatorio_data_discovery.json"
 
 
-def criar_agent(llm=None, caminho_relatorio: Path = RELATORIO_JSON):
+def criar_agent(llm=None, caminho_relatorio: Path = RELATORIO_JSON, service=None):
     from vanna import Agent
     from vanna.core.registry import ToolRegistry
     from vanna.integrations.local.agent_memory import DemoAgentMemory
@@ -39,7 +39,11 @@ def criar_agent(llm=None, caminho_relatorio: Path = RELATORIO_JSON):
                               api_key=api_key, temperature=0.2)
 
     registry = ToolRegistry()
-    registry.register_local_tool(ConsultarRelatorioTool(caminho_relatorio), access_groups=["admin"])
+    registry.register_local_tool(ConsultarRelatorioTool(service.get if service else caminho_relatorio), access_groups=["admin"])
+    if service is not None:
+        from vanna_relatorio import MapearFonteTool, ApresentarRelatorioTool
+        registry.register_local_tool(MapearFonteTool(service), access_groups=["admin"])
+        registry.register_local_tool(ApresentarRelatorioTool(service), access_groups=["admin"])
 
     return Agent(
         llm_service=llm,
@@ -52,24 +56,10 @@ def criar_agent(llm=None, caminho_relatorio: Path = RELATORIO_JSON):
 
 
 def main() -> int:
-    load_dotenv(BASE_DIR / ".env")
-    if not RELATORIO_JSON.exists():
-        print("Relatório não encontrado. Execute primeiro: python main.py")
-        return 1
-    try:
-        agent = criar_agent()
-    except RuntimeError as erro:
-        print(erro)
-        return 1
-
-    from vanna.servers.fastapi import VannaFastAPIServer
-
-    host = os.getenv("VANNA_HOST", "127.0.0.1")  # o padrão do Vanna é 0.0.0.0 (exposto na rede)
-    porta = int(os.getenv("VANNA_PORT", "8000"))
-    print(f"Iniciando Vanna em http://{host}:{porta}")
-    VannaFastAPIServer(agent).run(host=host, port=porta)
+    import uvicorn
+    from web_app import app
+    uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("VANNA_PORT", "8000")), access_log=False)
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

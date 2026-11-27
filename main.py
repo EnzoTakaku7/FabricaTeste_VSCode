@@ -19,7 +19,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from data_discovery.connectors import ConectorMongo, ConectorSQL, url_sqlite
+from data_discovery.connectors import ConectorMongo, ConectorSQL, ConectorJSON, url_sqlite
 from data_discovery.demo import criar_banco
 from data_discovery.llm import ClassificadorGemini
 from data_discovery.pipeline import executar_data_discovery
@@ -33,6 +33,7 @@ NOME_RELATORIO = "relatorio_data_discovery"
 def _argumentos() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     fonte = p.add_argument_group("fonte de dados (padrão: banco SQLite de demonstração)")
+    fonte.add_argument("--json", metavar="ARQUIVO", help="arquivo JSON/JSONL local")
     fonte.add_argument("--sqlite", metavar="ARQUIVO", help="caminho de um arquivo SQLite")
     fonte.add_argument("--url", metavar="URL", help="URL SQLAlchemy (ou variável DATABASE_URL)")
     fonte.add_argument("--schema", help="schema do banco relacional (ex.: public)")
@@ -46,6 +47,7 @@ def _argumentos() -> argparse.Namespace:
 
 
 def _criar_conector(args: argparse.Namespace):
+    if args.json: return ConectorJSON(args.json)
     mongo_uri = args.mongo_uri or os.getenv("MONGODB_URI")
     mongo_db = args.mongo_db or os.getenv("MONGODB_DB")
     url = args.url or os.getenv("DATABASE_URL")
@@ -77,14 +79,14 @@ def _criar_llm(args: argparse.Namespace) -> ClassificadorGemini | None:
 def main() -> int:
     load_dotenv(BASE_DIR / ".env")
     args = _argumentos()
-    if args.amostra < 1:
-        sys.exit("--amostra deve ser >= 1")
+    if not 1 <= args.amostra <= 1000:
+        sys.exit("--amostra deve estar entre 1 e 1000")
 
     try:
         with _criar_conector(args) as conector:
             print("DATA DISCOVERY")
             print(f"Fonte: {conector.descricao}\n")
-            relatorio = executar_data_discovery(conector, amostra=args.amostra, llm=_criar_llm(args))
+            relatorio = executar_data_discovery(conector, amostra=args.amostra, llm=_criar_llm(args), chave_fernet=os.getenv("DISCOVERY_FERNET_KEY"), chave_aesgcm=os.getenv("DISCOVERY_AESGCM_KEY"))
     except ModuleNotFoundError as erro:
         print(f"\nDriver do banco não instalado. Execute: pip install {erro.name}")
         return 1

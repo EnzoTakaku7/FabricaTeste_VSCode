@@ -45,6 +45,7 @@ class ConectorMongo(Conector):
         self._banco = cliente[banco]
         self._nome_banco = banco
         self._amostra_schema = amostra_schema
+        self.avisos.append("MongoDB: esquema inferido por amostragem; campos raros podem não ser observados.")
 
     @property
     def descricao(self) -> str:

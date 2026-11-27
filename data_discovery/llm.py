@@ -131,11 +131,9 @@ class ClassificadorGemini:
     ) -> dict[str, Classificacao]:
         if self.desativado or not colunas:
             return {}
-        from google.genai import types
-
         payload = montar_payload(container, tipo_container, colunas)
         prompt = _PROMPT + json.dumps(payload, ensure_ascii=False)
-        config = types.GenerateContentConfig(response_mime_type="application/json", temperature=0)
+        config = {"response_mime_type": "application/json", "temperature": 0}
 
         for tentativa in range(1, self.tentativas + 1):
             try:

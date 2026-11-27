@@ -1,73 +1,103 @@
-# FabricaTeste — Data Discovery (LGPD)
+# Privacy Discovery | LGPD
 
-Ferramenta que **mapeia e classifica dados pessoais em bancos de dados** para que a
-empresa consiga atender pedidos de titulares (acesso/exclusão) sem busca manual.
+Aplicação local para descoberta e classificação de dados pessoais, construída sobre o **Agent e ToolRegistry do Vanna 2.0.2**, com Gemini, FastAPI e interface própria em HTML/CSS/JS. O projeto mantém o pipeline e os testes da versão anterior, mas substitui a interface genérica do Vanna por um fluxo específico de privacidade. O agente não tem ferramenta de SQL arbitrário nem acesso a registros reais.
 
-## Regras de negócio e onde estão implementadas
+## 1. Executar no VS Code (Windows)
 
-| Regra | Implementação |
+Recomendado: Python 3.11 ou 3.12. Abra esta pasta no VS Code e, no terminal PowerShell:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-vanna.txt
+Copy-Item .env.example .env
+```
+
+Abra `.env` e preencha `GOOGLE_API_KEY` com uma chave do Google AI Studio (não compartilhe a chave). `GEMINI_MODEL=gemini-2.5-flash` é configurável. Em seguida:
+
+```powershell
+python vanna_app.py
+```
+
+Abra http://127.0.0.1:8000. Selecione **SQLite · demonstração**, clique em **Mapear dados** e faça perguntas. O inventário e PDF funcionam sem chave; o chat de IA requer uma chave válida e acesso à API. Para habilitar também o refinamento de classificações ambíguas, marque **Refinar com Gemini**. Não cole dados pessoais reais no chat.
+
+No Linux/macOS, use `python3 -m venv .venv`, `source .venv/bin/activate` e `cp .env.example .env`. Alternativa: `uvicorn web_app:app --host 127.0.0.1 --port 8000 --no-access-log`.
+
+## 2. Arquitetura e integração com Vanna
+
+```text
+Frontend próprio -> FastAPI -> Agent Vanna -> Gemini
+                         |          |-> mapear_fonte_configurada
+                         |          |-> consultar_relatorio_discovery
+                         |          |-> apresentar_relatorio
+                         v                     |
+                    DiscoveryService <--------+
+                         |
+             conectores SQL / Mongo / JSON
+                         |
+              amostragem local + features
+                         |
+                heurísticas + IA opcional
+                         |
+              inventário em RAM -> chat/PDF
+```
+
+- `vanna_app.py`: construção do agente, registro das ferramentas, adaptação Gemini e inicialização da interface própria.
+- `vanna_relatorio.py`: ferramentas de descoberta, consulta e apresentação do inventário; prompt LGPD e máscara de padrões pessoais.
+- `web_app.py`: endpoints próprios, sem rotas genéricas Vanna, validação e coordenação das operações.
+- `discovery_service.py`: serviço utilizado tanto pela interface quanto pelas ferramentas Vanna. A IA nunca decide caminhos, credenciais ou consultas SQL arbitrárias; sem mapa, pode mapear apenas a fonte configurada no servidor (ou demo).
+- `data_discovery/`: classificação local, conectores, expansão JSON/Base64, descriptografia autorizada e PDF.
+- `frontend/`: layout responsivo, conversa com contexto, sugestões, filtros, métricas, avisos e download PDF.
+
+## 3. Fontes e exemplos
+
+| Fonte | Como conectar |
 |---|---|
-| Identificar o esquema automaticamente | `connectors/sql.py` (SQLAlchemy: tabelas, visões, colunas, PK, FK) e `connectors/mongo.py` (campos inferidos por amostragem, inclusive aninhados) |
-| Classificar por **amostragem**, sem percorrer todas as linhas | `SELECT ... LIMIT n` por coluna (SQL) e `$sample` (MongoDB). Nenhum `COUNT(*)` nem varredura completa |
-| Tipo geral (COMUM, SENSÍVEL, FINANCEIRO, COMPORTAMENTAL) e específico (CPF, e-mail, endereço...) | `classifier.py` (regras por conteúdo agregado + nome) e `llm.py` (Gemini só para casos ambíguos) |
-| **Nunca reter ou re-armazenar o valor real** | `features.py` reduz a amostra a números e a descarta; relatório, prompts do Gemini e logs só têm metadados. Garantido por testes (`tests/test_pipeline_privacidade.py`) |
-| Relatório "a coluna X da tabela Y contém CPF" | `report.py`: CSV, JSON e Markdown, com índice "onde está cada tipo de dado" |
-| SQL e NoSQL | SQLite, PostgreSQL, MySQL, SQL Server (via SQLAlchemy + driver) e MongoDB |
+| SQLite | Caminho local existente; demo cria somente banco fictício |
+| PostgreSQL | `postgresql+psycopg://usuario:senha@localhost:5432/banco` (`pip install psycopg[binary]`) |
+| MySQL/MariaDB | `mysql+pymysql://usuario:senha@localhost:3306/banco` (`pip install pymysql`) |
+| SQL Server | `mssql+pyodbc://usuario:senha@localhost/banco?driver=ODBC+Driver+18+for+SQL+Server` (`pip install pyodbc`, driver ODBC instalado no sistema) |
+| MongoDB | URI e nome do banco (`pymongo` instalado pelas dependências) |
+| JSON/JSONL | Caminho local, por exemplo `exemplos/dados_ficticios.json` |
 
-## Instalação (Windows / VS Code)
+Para bancos SQL, deixe schema em branco para o padrão, informe um schema específico ou `*` para tentar os schemas não sistêmicos acessíveis. Use um usuário com permissões de leitura, inclusive em NoSQL; URLs com caracteres especiais em senhas precisam de percent-encoding. `.env` também permite `DATABASE_URL`, `DATABASE_SCHEMA`, `MONGODB_URI`, `MONGODB_DB`.
 
-```powershell
-py -m venv .venv
-.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-copy .env.example .env
+## 4. Novas detecções
+
+- JSON em colunas SQL: percorre objetos e listas, identificando caminhos como `payload.contatos[].email` (JSON nativo ou texto JSON).
+- Arquivo JSON/JSONL: lê localmente sem criar cópia. JSON convencional até 8 MiB de caracteres, com amostra dos primeiros elementos do array raiz; JSONL lê os primeiros registros até o limite. Objetos únicos são analisados com limites internos.
+- CPF e e-mail dentro de textos: pesquisa ocorrências, inclusive após os primeiros 512 caracteres, com validação dos dígitos do CPF. Pode registrar vários tipos de dado no mesmo campo.
+- Base64: padrão convencional e URL-safe, com ou sem prefixo `base64:`; decodifica texto UTF-8 e JSON de forma limitada, localmente.
+- Criptografia: Fernet (`fernet:<token>` ou token iniciado por `gAAAAA`) e AES-GCM (`aesgcm:<base64(nonce de 12 bytes + ciphertext + tag de 16 bytes)>`, sem AAD). Configure respectivamente `DISCOVERY_FERNET_KEY` (chave Fernet) e `DISCOVERY_AESGCM_KEY` (chave AES de 16/24/32 bytes codificada em Base64) no `.env`, somente se autorizado. Chaves incorretas, hashes e formatos opacos geram aviso; não existe quebra de criptografia ou descoberta garantida de ciphertext desconhecido. Criptografia transparente do banco depende de acesso legítimo pelo driver.
+
+### Testar a criptografia com dados fictícios
+
+```python
+from cryptography.fernet import Fernet
+chave = Fernet.generate_key()
+token = Fernet(chave).encrypt(b'demo@exemplo.test')
+# Use chave.decode() em DISCOVERY_FERNET_KEY e "fernet:" + token.decode()
+# como valor de um campo de um JSON exclusivamente fictício.
 ```
 
-A chave do Gemini é **opcional**. Sem ela (ou com `--sem-llm`) tudo funciona com o classificador local.
+## 5. Regras de privacidade e cobertura
 
-## Uso
+Amostras existem transitoriamente em RAM, e os relatórios guardam apenas metadados, categorias e estatísticas. Não se escreve amostra, conteúdo decodificado/descriptografado, credencial ou chave em relatório. O modelo externo recebe nomes de estruturas, tipos, estatísticas/classificações e texto da pergunta; a máscara de CPF/e-mail/telefone é apenas uma defesa parcial, não um anonimização de texto livre. Não use nomes de pessoas ou outros identificadores em perguntas ou como chaves/nomes de campos; o projeto assume nomes de estruturas sem dados pessoais. Chaves JSON fora do padrão de identificador são omitidas. Metadados podem ser confidenciais; autorize o envio à API antes de habilitá-la. A classificação é estimativa; categorias financeiro e comportamental são categorias de negócio, não equivalem automaticamente a dados sensíveis legais.
 
-```powershell
-python main.py                                  # demonstração (cria empresa_teste.db, banco fictício)
-python main.py --sqlite meu_banco.db
-python main.py --url "postgresql+psycopg://usuario:senha@host/banco"   # instale o driver: pip install psycopg
-python main.py --mongo-uri "mongodb://host:27017" --mongo-db minha_base
-python main.py --amostra 50 --sem-llm --saida relatorios
+Amostragem SQL: consulta limitada por coluna, não necessariamente aleatória, pode haver custo de varredura no banco para localizar não nulos. MongoDB: esquema inferido por amostragem, portanto não exaustivo. Limites de texto (1 MiB de caracteres), níveis (12), campos derivados (500) e arrays internos evitam expansão descontrolada; valores além dos limites ou criptografia não suportada podem escapar. O inventário mostra achados, não uma certificação de ausência nem uma busca de pessoa específica. Revise resultados antes de tomar decisões LGPD.
+
+Aplicação local, monousuário, sem autenticação de produção. Não exponha a rede; para implantar em empresa, adicione autenticação, autorização por fonte, isolamento de sessão, TLS, política de metadados e revisão de segurança. O histórico de chat e relatório ficam em memória até reiniciar; o navegador não usa armazenamento local. Ao mapear outra fonte, a conversa do agente é reiniciada e PDFs de relatórios antigos são invalidados. O PDF é gerado em memória e baixado apenas mediante ação do usuário.
+
+## 6. CLI e testes
+
+A CLI original continua disponível:
+
+```bash
+python main.py --sem-llm
+python main.py --json exemplos/dados_ficticios.json --sem-llm
+python main.py --sqlite banco.db --amostra 50 --sem-llm
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
 ```
 
-Gera `relatorio_data_discovery.csv`, `.json` e `.md`. Em produção, use **credenciais somente leitura**.
-
-### O que é enviado ao Gemini
-Somente: nome da tabela/coluna, tipo SQL, estatísticas agregadas (ex.: "100% das amostras têm formato de e-mail")
-e a sugestão local. Só colunas com confiança local abaixo de 90% são enviadas, em **uma chamada por tabela**.
-O payload é validado antes do envio: qualquer característica não numérica é bloqueada.
-
-## Interface de chat Vanna (opcional)
-
-```powershell
-pip install -r requirements-vanna.txt
-python main.py          # gera o relatório
-python vanna_app.py     # http://127.0.0.1:8000
-```
-
-O chat responde perguntas como "onde há CPF?" consultando **apenas o relatório**.
-Ele não executa SQL nem lê registros. Se o usuário digitar CPF/e-mail/telefone no chat, o dado é mascarado antes de chegar ao modelo.
-
-> **Por que não usar o `RunSqlTool` do Vanna?** Ele envia linhas reais ao LLM, grava o resultado das consultas
-> em CSV no disco e executa qualquer SQL (inclusive `DROP`). Isso viola a regra de nunca reter valores reais.
-> O servidor do Vanna também sobe por padrão em `0.0.0.0` (exposto na rede); aqui fica em `127.0.0.1`.
-
-## Testes
-
-```powershell
-pip install -r requirements-dev.txt
-python -m pytest
-```
-
-## Limitações conhecidas
-
-- A amostra são as primeiras *n* linhas não nulas de cada coluna (rápido, sem varrer a tabela). Dados raros que só aparecem depois dessas linhas podem passar despercebidos; aumente `--amostra` se necessário.
-- Em MongoDB o esquema é inferido por `$sample`; campos muito raros podem não aparecer.
-- Referências a titulares (`cliente_id`) em bancos sem FK declarada são inferidas pelo nome (marcadas como "inferida", confiança menor).
-- Modelos Gemini 3.x exigem "thought signatures" em tool calling, que o Vanna 2.0.2 não repassa. Use `gemini-2.5-flash` (padrão) na interface de chat.
+A CLI exporta metadados em CSV, JSON e Markdown; interface web produz PDF. Os testes incluem classificação, privacidade, JSON, texto longo, Base64, Fernet, AES-GCM, API e PDF. A suíte Vanna usa modelo simulado; a integração real exige dependências, chave e conexão. Ver `VALIDACAO.md` para resultados da entrega.

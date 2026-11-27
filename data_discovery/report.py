@@ -37,7 +37,7 @@ def salvar_csv(rel: Relatorio, caminho: Path) -> None:
             )])
 
 
-def salvar_json(rel: Relatorio, caminho: Path) -> None:
+def relatorio_dict(rel: Relatorio) -> dict:
     dados = {
         "fonte": rel.fonte,
         "gerado_em": rel.gerado_em.isoformat(timespec="seconds"),
@@ -61,7 +61,11 @@ def salvar_json(rel: Relatorio, caminho: Path) -> None:
             for i in rel.itens
         ],
     }
-    caminho.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
+    return dados
+
+
+def salvar_json(rel: Relatorio, caminho: Path) -> None:
+    caminho.write_text(json.dumps(relatorio_dict(rel), ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def salvar_markdown(rel: Relatorio, caminho: Path) -> None:

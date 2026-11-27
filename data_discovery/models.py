@@ -54,7 +54,7 @@ class ItemRelatorio:
     @property
     def descricao(self) -> str:
         c = self.classificacao
-        base = f"A coluna {self.coluna} da {self.container_tipo} {self.container} contém "
+        base = f"A coluna {self.coluna} da {self.container_tipo} {self.container} apresenta indícios de "
         if c.pessoal:
             return f"{base}{c.dado} (dado pessoal, {c.categoria.lower()})"
         return f"{base}{c.dado.lower()} (não identificado como dado pessoal)"
