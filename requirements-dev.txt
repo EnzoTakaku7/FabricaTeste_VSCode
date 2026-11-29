@@ -1,0 +1,3 @@
+-r requirements-vanna.txt
+pytest>=8
+mongomock>=4.1
